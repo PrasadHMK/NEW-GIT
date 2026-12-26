@@ -157,6 +157,34 @@ find "$TMP/sb" "$TMP/gitmd" -type f -name '*.bot' -print0 2>/dev/null | \
 find "$TMP/sb" "$TMP/gitmd" -type f -name '*.bot' -exec sed -i -e 's#<botUser>[^<]*</botUser>#<botUser>BOT_USER</botUser>#' {} +
 find "$TMP/sb" "$TMP/gitmd" -name .DS_Store -delete 2>/dev/null
 
+# v4: objects and labels - Salesforce and the Git conversion write the same XML in a different order.
+# Sort repeated elements (fields, list views, labels, ...) before comparing, so only real differences remain.
+# (Side effect: a pure re-ordering of picklist values is not reported.)
+python3 - "$TMP/sb" "$TMP/gitmd" <<'PY'
+import sys, os, xml.etree.ElementTree as ET
+ET.register_namespace('', 'http://soap.sforce.com/2006/04/metadata')
+ET.register_namespace('xsi', 'http://www.w3.org/2001/XMLSchema-instance')
+def key(e):
+    fn = e.find('{*}fullName')
+    return (e.tag, (fn.text or '') if fn is not None else '', ET.tostring(e, encoding='unicode'))
+def canon(e):
+    e.text = (e.text or '').strip() or None
+    e.tail = None
+    kids = list(e)
+    for k in kids: canon(k)
+    kids.sort(key=key)
+    e[:] = kids
+for root in sys.argv[1:]:
+    for d, _, files in os.walk(root):
+        for f in files:
+            if f.endswith(('.object', '.labels')):
+                p = os.path.join(d, f)
+                try:
+                    t = ET.parse(p); canon(t.getroot()); ET.indent(t, space='    ')
+                    t.write(p, encoding='unicode')
+                except Exception as ex:
+                    print('  (could not normalise %s: %s)' % (f, ex))
+PY
 ( cd "$TMP/sb" && find . -type f | sed 's#^\./##' | sort ) > "$TMP/sb.list"
 ( cd "$TMP/gitmd" && find . -type f | sed 's#^\./##' | sort ) > "$TMP/git.list"
 : > "$OUT/changed.txt"; : > "$OUT/diff.patch"
